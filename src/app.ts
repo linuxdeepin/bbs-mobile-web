@@ -1,9 +1,14 @@
+import "core-js/modules/es.object.has-own";
 import { createApp } from "vue";
 import { createPinia } from "pinia";
 import Taro from "@tarojs/taro";
 import { useConfigStore, useSubscriptionStore } from "./stores";
 
 import "./app.scss";
+
+if (process.env.TARO_ENV !== "h5") {
+  require("./utils/mini-html").installMiniHtmlEntityDecoding();
+}
 
 const App = createApp({});
 

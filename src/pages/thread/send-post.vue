@@ -1,12 +1,17 @@
 <template>
     <nut-col span="20" offset="2">
+        <view class="markdown-composer-entry" @click="openEditor">
+            <text class="markdown-composer-entry-text">{{ msg.trim() || (chooseImgList.length ? '已添加图片，点击继续编辑' : '说点什么吧…') }}</text>
+            <nut-button size="small" type="primary" @click.stop="openEditor">写回复</nut-button>
+        </view>
+        <MarkdownComposer v-model:visible="editorVisible" title="写回复">
         <view class="send-post">
             <nut-form>
                 <!-- 网易易盾验证码，小程序插件引入 -->
                 <ne-captcha :id="postCaptcha.elementID" :captcha-id="postCaptcha.captchaID" width="640rpx"
                     @verify="postCaptcha.verify">
                 </ne-captcha>
-                <nut-form-item>
+                <nut-form-item class="markdown-editor-form">
                     <view class="reply-info" v-if="replyInfo.isReply">
                         <text class="title">回复:</text>
                         <text class="nickname">{{ replyInfo.replyNickName }}</text>
@@ -23,20 +28,15 @@
                             </view>
                         </view>
                     </view>
+                    <MarkdownEditor ref="editor" v-model="msg" :max-length="1000"
+                            :disabled="!account.is_login" :focus="editorVisible" />
                     <view class="form-item">
-                        <view class="msg-input" :style="{ height: inputHeight + 0.5 + 'rem' }">
-                            <textarea :value="msg" :style="{ marginTop: '0.5rem', height: inputHeight + 'rem' }"
-                                placeholder="说点什么吧..." maxlength="1000" :show-confirm-bar="false" :hold-keyboard="true"
-                                :cursorSpacing="20" :disabled="!account.is_login" @linechange="lineChange"
-                                @input="msg = ($event as any).detail.value" :focus="replyInfo.isReply"
-                                @blur="showEmojiList = false" />
-                        </view>
                         <img class="emoji-btn" :src="showEmojiList ? KeyboardIcon : SmileIcon"
-                            @click="showEmojiList = !showEmojiList" />
+                            @click="(showEmojiList = !showEmojiList)" />
                         <img class="picture-btn" :src="Picture" @click="chooseImage" />
                         <nut-button class="send-btn" type="primary" size="normal"
                             :disabled="!msg.length && !chooseImgList.length"
-                            @click="postCaptcha.tryVerify(submitPost)">发送</nut-button>
+                            @click="requestPost">发送</nut-button>
                         <!-- 未登陆时，点击回复提示前往登陆 -->
                         <view class="click-mask" v-if="!account.is_login" @click="emit('login')"></view>
                     </view>
@@ -54,7 +54,7 @@
                     </nut-tab-pane>
                     <nut-tab-pane title="Emoji" pane-key="1">
                         <view class="emoji-list">
-                            <view class="emoji-item" v-for=" emoji of unicodeEmoji " @click="msg += emoji">
+                            <view class="emoji-item" v-for=" emoji of unicodeEmoji " @click="editor?.insertText(emoji)">
                                 {{ emoji }}
                             </view>
                             <view class="emoji-item" v-for=" _ of Array(10).fill(0) "></view>
@@ -64,6 +64,7 @@
                 <view></view>
             </view>
         </view>
+        </MarkdownComposer>
 
         <nut-toast :msg="prompt.toast.msg" v-model:visible="prompt.toast.visible" :type="prompt.toast.type"
             :duration="prompt.toast.duration" />
@@ -74,7 +75,7 @@
 
 <script lang="ts" setup>
 
-import { ref, computed } from 'vue';
+import { ref, watch, onBeforeUnmount } from 'vue';
 import Taro from '@tarojs/taro';
 import SmileIcon from '@/assets/smile.svg'
 import KeyboardIcon from '@/assets/keyboard-26.svg'
@@ -85,13 +86,17 @@ import unicodeEmoji from './unicodeEmoji.json'
 import customEmoji from './customEmoji.json'
 import { apiServer, CreateThreadPost } from '@/api';
 import { CircleClose } from '@nutui/icons-vue-taro';
+import MarkdownEditor from '@/widgets/markdown-editor.vue';
+import MarkdownComposer from '@/widgets/markdown-composer.vue';
+import { createMessage } from '@/utils/markdown';
 
 const prompt = usePromptStore()
 const account = useAccountStore()
 
 const emit = defineEmits<{
     login: [],
-    cancelReply: []
+    cancelReply: [],
+    sent: []
 }>()
 const props = defineProps<{
     info: { id: number, forum_id: number, user_id: number },
@@ -102,66 +107,58 @@ const isChooseImage = defineModel()
 
 // 回复内容
 const msg = ref("")
-const chooseImgList = ref<string[]>([])
-const lineCount = ref(1)
-const lineChange = (event: { detail: { lineCount: number, lineHeight: number } }) => {
-    console.log(event.detail)
-    lineCount.value = event.detail.lineCount
+const editorVisible = ref(false)
+const editorSession = ref(0)
+watch(editorVisible, visible => {
+    if (!visible) editorSession.value++
+}, { flush: 'sync' })
+const openEditor = () => {
+    if (!account.is_login) { emit('login'); return }
+    editorVisible.value = true
 }
-const inputHeight = computed(() => {
-    const lineNumber = lineCount.value
-    if (lineNumber <= 1) {
-        return 1.5
-    }
-    if (lineNumber > 10) {
-        return 12
-    }
-    return lineNumber * 1.2
-    // 初始化1.5rem高度
-    if (lineNumber <= 1) {
-        return 1
-    }
-    // 限制input最大高度，和下面的1.2保持一直
-    if (lineNumber > 10) {
-        return 12
-    }
-    // 多行使用(行数*1.2)rem
-    // TODO(wurongjie) 如果写了很长的内容，并不使用换行，input高度不会自动调整
-    return lineNumber * 1
-})
+watch(() => props.replyInfo, value => {
+    if (value.isReply) openEditor()
+}, { immediate: true })
+onBeforeUnmount(() => { editorVisible.value = false })
+const chooseImgList = ref<string[]>([])
+const editor = ref<{ insertText(text: string): void }>()
 // 发帖验证码
 const postCaptcha = account.useSmartCaptcha()
 // 点击图片表情
 const clickImage = (imgName: string) => {
-    msg.value += ` :${imgName}: `
+    editor.value?.insertText(` :${imgName}: `)
+}
+const snapshot = () => ({
+    session: editorSession.value,
+    text: msg.value,
+    images: [...chooseImgList.value],
+    reply: { ...props.replyInfo },
+    threadId: props.info.id,
+    forumId: props.info.forum_id,
+    authorId: props.info.user_id,
+    userId: account.user_info.id,
+})
+const requestPost = () => {
+    const draft = snapshot()
+    postCaptcha.tryVerify(code => {
+        if (editorVisible.value && editorSession.value === draft.session &&
+            props.info.id === draft.threadId && account.user_info.id === draft.userId) return submitPost(code, draft)
+    })
 }
 // 人机校验后发布回复
-const submitPost = async (captchaCode: string) => {
+const submitPost = async (captchaCode: string, draft: ReturnType<typeof snapshot>) => {
     if (!account.is_login) {
         account.gotoLogin()
         return
     }
     // 发布评论
     try {
-        let val = msg.value
-        let message = "<div data-weapp_version='v1'>"
-        if (val.length) {
-            if (val.includes(":")) {
-                for (const name of Object.keys(customEmoji)) {
-                    const reg = new RegExp(`:${name}:`, "g")
-                    const img = `<img class="emoji" title="${name}" src="${customEmoji[name]}" alt="${name}">`
-                    val = val.replace(reg, img)
-                }
-            }
-            message += `<p>${val}</p>`
-        }
+        const imgUrls: string[] = []
         // 如果有选择图片,则上传图片,并追加到评论后面
-        if (chooseImgList.value.length) {
+        if (draft.images.length) {
             // 上传图片
-            let imgUrls: string[] = []
             prompt.showToast("loading", "图片上传中...", 10000)
-            for (let i = 0; i < chooseImgList.value.length; i++) {
-                const file = chooseImgList.value[i]
+            for (const file of draft.images) {
                 const uploadFileRes = await Taro.uploadFile({
                     url: apiServer + '/api/v1/thread/file',
                     filePath: file,
@@ -180,37 +177,30 @@ const submitPost = async (captchaCode: string) => {
                 imgUrls.push(JSON.parse(uploadFileRes.data).data[0])
             }
             prompt.hideToast()
-            message += imgUrls.map(url => `<p><img src='${url}' style='max-width: 100%' /></p>`).join('')
         }
-        message += "</div>"
-        if (!props.replyInfo.isReply) {
-            await CreateThreadPost({
-                message,
-                validate: captchaCode,
-                captcha_id: postCaptcha.captchaID,
-                thread_id: props.info.id,
-                forum_id: props.info.forum_id,
-                quote_user_id: props.info.user_id,
-            })
-        } else {
-            await CreateThreadPost({
-                message,
-                validate: captchaCode,
-                captcha_id: postCaptcha.captchaID,
-                thread_id: props.info.id,
-                forum_id: props.info.forum_id,
-                quote_user_id: props.replyInfo.replyUserId,
-                quote_post_id: props.replyInfo.replyId,
-            })
-        }
+        if (!account.is_login || account.user_info.id !== draft.userId) return
+        await CreateThreadPost({
+            message: createMessage(draft.text, imgUrls),
+            validate: captchaCode,
+            captcha_id: postCaptcha.captchaID,
+            thread_id: draft.threadId,
+            forum_id: draft.forumId,
+            quote_user_id: draft.reply.isReply ? draft.reply.replyUserId : draft.authorId,
+            ...(draft.reply.isReply ? { quote_post_id: draft.reply.replyId } : {}),
+        })
 
         prompt.showToast('success', "发送成功")
-        // 清空输入框内容
-        msg.value = ''
-        // 清空图片列表
-        chooseImgList.value = []
-        showEmojiList.value = false
-        Taro.eventCenter.trigger('sendPost')
+        if (editorSession.value === draft.session && msg.value === draft.text &&
+            props.replyInfo.isReply === draft.reply.isReply && props.replyInfo.replyId === draft.reply.replyId &&
+            chooseImgList.value.length === draft.images.length &&
+            draft.images.every((file, index) => chooseImgList.value[index] === file)) {
+            msg.value = ''
+            chooseImgList.value = []
+            showEmojiList.value = false
+            editorVisible.value = false
+            emit('cancelReply')
+        }
+        emit('sent')
     } catch (err) {
         console.log("create post", err)
         prompt.showToast('fail', "发送失败，请稍后再试")
@@ -251,11 +241,6 @@ const tabEmojiValue = ref(0)
 <style lang="scss">
 // 发帖
 .send-post {
-    position: fixed;
-    bottom: 0;
-    width: 92vw;
-    left: 4vw;
-
     background: var(--page-bg-color);
 
     form {
@@ -268,16 +253,9 @@ const tabEmojiValue = ref(0)
         gap: 20rpx;
         color: black;
         align-items: flex-end;
+        padding-top: 6px;
 
-        .msg-input {
-            flex: 1;
-
-            textarea,
-            .taro-textarea {
-                width: 100%;
-                background: var(--send-post-textarea-bg-color);
-            }
-        }
+        .send-btn { margin-left: auto; }
 
         .emoji-btn,
         .image-btn {
