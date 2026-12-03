@@ -48,21 +48,44 @@ export const useAccountStore = defineStore("account", () => {
 
     // 在网易易盾生成的验证ID
     const captchaID = captcha_id;
-    let callback = (_captchaCode: string) => { };
+    type OnVerified = (captchaCode: string) => void;
+    type OnEnd = (error?: unknown) => void;
+    let callback: OnVerified | undefined;
+    let onEnd: OnEnd | undefined;
+    const endVerification = (err?: unknown) => {
+      const end = onEnd;
+      callback = undefined;
+      onEnd = undefined;
+      end?.(err);
+    };
+    const close = () => endVerification();
+    const error = (event: { detail: unknown }) => endVerification(event.detail || new Error("验证失败"));
     // 验证成功后的回调函数
     const verify = (event: { detail: [string, string] }) => {
       const [err, validate] = event.detail;
-      if (err) {
+      if (err || !validate) {
         console.error("captcha validate error", err);
+        // 答题失败时插件会刷新题目，同一次验证仍可继续。
         return;
       }
-      getElement().reset();
-      callback(validate);
+      const verified = callback;
+      const failed = onEnd;
+      callback = undefined;
+      onEnd = undefined;
+      if (!verified) return;
+      try {
+        getElement().reset();
+      } catch (err) {
+        failed?.(err);
+        return;
+      }
+      verified(validate);
     };
     // 小程序中通过元素触发验证
-    let tryVerify = async (callbackFunc: typeof callback) => {
+    let tryVerify = async (callbackFunc: OnVerified, ended?: OnEnd) => {
       console.error("captcha try verify");
       callback = callbackFunc;
+      onEnd = ended;
       const c = getElement();
       if (type === "popup") {
         // 强制验证
@@ -74,7 +97,7 @@ export const useAccountStore = defineStore("account", () => {
     };
     // html5中通过函数触发验证
     if (isH5) {
-      tryVerify = async (callbackFunc: typeof callback) => {
+      tryVerify = async (callbackFunc: OnVerified, ended?: OnEnd) => {
         const init = await initNECaptcha;
         init.default(
           {
@@ -82,26 +105,30 @@ export const useAccountStore = defineStore("account", () => {
             captchaId: captchaID,
             width: "320px",
             mode: type === "popup" ? "popup" : "bind",
-            onVerify: (_err: string, data: { validate: string }) => {
-              if (data) {
-                callbackFunc(data.validate);
-              }
+            onVerify: (err: string, data?: { validate: string }) => {
+              if (!err && data?.validate) callbackFunc(data.validate);
             },
+            onClose: () => ended?.(),
           },
           function onload(instance) {
-            if (type === "popup") {
-              instance.popup();
-            } else {
-              instance.verify();
+            try {
+              if (type === "popup") {
+                instance.popup();
+              } else {
+                instance.verify();
+              }
+            } catch (err) {
+              ended?.(err);
             }
           },
           function onerror(err) {
             console.warn(err);
+            ended?.(err || new Error("验证失败"));
           }
         );
       };
     }
-    return { elementID, captchaID, verify, tryVerify };
+    return { elementID, captchaID, verify, tryVerify, close, error };
   };
   // 智能验证，通过机器学习分析用户的环境和操作，可能会自动通过验证
   // 用于操作频繁且安全要求不高的场景，比如回帖和发帖
