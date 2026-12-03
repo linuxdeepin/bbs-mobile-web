@@ -214,10 +214,21 @@ export const useAccountStore = defineStore("account", () => {
     captchaCode: string,
     phone: string,
     phoneCode: string
-  ) => {
+  ): Promise<{ loggedIn: boolean }> => {
     const loginCode = await getLoginCode();
     await Register(captchaID, captchaCode, loginCode, phone, phoneCode);
-    await login();
+    try {
+      await login();
+      return { loggedIn: true };
+    } catch (err) {
+      // 账号已经创建成功，自动登录失败不能让调用方误以为注册失败。
+      // 不记录 err 对象，避免把 Axios 请求体里的微信登录 code 写进日志。
+      console.error(
+        "register: account created but auto login failed",
+        err instanceof Error ? err.message : err
+      );
+      return { loggedIn: is_login.value };
+    }
   };
   const registerCode = async (
     captchaID: string,
