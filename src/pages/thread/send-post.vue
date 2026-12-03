@@ -75,6 +75,7 @@
 <script lang="ts" setup>
 
 import { ref, computed } from 'vue';
+import { uploadImage, MAX_IMAGE_SIZE } from '@/utils/upload';
 import Taro from '@tarojs/taro';
 import SmileIcon from '@/assets/smile.svg'
 import KeyboardIcon from '@/assets/keyboard-26.svg'
@@ -162,22 +163,12 @@ const submitPost = async (captchaCode: string) => {
             prompt.showToast("loading", "图片上传中...", 10000)
             for (let i = 0; i < chooseImgList.value.length; i++) {
                 const file = chooseImgList.value[i]
-                const uploadFileRes = await Taro.uploadFile({
-                    url: apiServer + '/api/v1/thread/file',
-                    filePath: file,
-                    name: 'image',
-                    header: {
-                        "Cookie": "bbs=" + JSON.parse(Taro.getStorageSync("PAGE_COOKIE"))["taro.com"]["/"]["bbs"]['value']
-                    },
-                    formData: {
-                        "image": file
-                    }
-                })
-                if (uploadFileRes.statusCode !== 200) {
-                    prompt.showToast("fail", "上传图片失败")
+                try {
+                    imgUrls.push(await uploadImage(file))
+                } catch (error) {
+                    prompt.showToast('fail', error instanceof Error ? error.message : '上传图片失败')
                     return
                 }
-                imgUrls.push(JSON.parse(uploadFileRes.data).data[0])
             }
             prompt.hideToast()
             message += imgUrls.map(url => `<p><img src='${url}' style='max-width: 100%' /></p>`).join('')
@@ -218,25 +209,25 @@ const submitPost = async (captchaCode: string) => {
 }
 
 // 选择图片
+const pickingImage = ref(false)
 const chooseImage = async () => {
-    // 最多添加5张
-    if (chooseImgList.value.length >= 5) {
-        prompt.showToast("warn", "最多添加5张图片")
-        return
-    }
+    if (pickingImage.value) return
+    const remaining = 5 - chooseImgList.value.length
+    if (remaining <= 0) { prompt.showToast('warn', '最多添加5张图片'); return }
+    pickingImage.value = true
     isChooseImage.value = true
-    const chooseImgRes = await Taro.chooseImage({
-        count: 5,
-        sizeType: ['compressed'],
-        sourceType: ['album', 'camera'],
-    })
-    // 图片大小不能超过2M
-    if (chooseImgRes.tempFiles[0].size > 2 * 1024 * 1024) {
-        prompt.showToast("fail", "图片大小不能超过2M")
-        return
+    try {
+        const result = await Taro.chooseImage({ count: remaining, sizeType: ['compressed'], sourceType: ['album', 'camera'] })
+        if (result.tempFiles.some(file => file.size > MAX_IMAGE_SIZE)) {
+            prompt.showToast('fail', '每张图片不能超过2M')
+            return
+        }
+        chooseImgList.value = [...new Set([...chooseImgList.value, ...result.tempFilePaths])].slice(0, 5)
+    } catch (error) {
+        if (!String(error?.errMsg || '').includes('cancel')) prompt.showToast('fail', '选择图片失败，请重试')
+    } finally {
+        pickingImage.value = false
     }
-    // 添加图片到列表
-    chooseImgList.value = chooseImgList.value.concat(chooseImgRes.tempFilePaths)
 }
 
 const cancelReply = () => {

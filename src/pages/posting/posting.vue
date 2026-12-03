@@ -107,8 +107,9 @@
 
 <script lang="ts" setup>
 import { ref, watch } from 'vue'
+import { uploadImage } from '@/utils/upload';
 import Taro, { useLoad } from '@tarojs/taro';
-import { GetForum, GetTheme, ThemeResponse, PostingThread, apiServer } from '@/api'
+import { GetForum, GetTheme, ThemeResponse, PostingThread } from '@/api'
 import { computedAsync, until } from '@vueuse/core';
 import { usePromptStore, useAccountStore, useConfigStore } from '@/stores';
 import { setMessageCount } from '@/utils/message';
@@ -186,22 +187,12 @@ const submitPosting = async () => {
       prompt.showToast("loading", "图片上传中...", 10000)
       for (let i = 0; i < imgFileList.value.length; i++) {
         const file = imgFileList.value[i]
-        const uploadFileRes = await Taro.uploadFile({
-          url: apiServer + '/api/v1/thread/file',
-          filePath: file.url,
-          name: 'image',
-          header: {
-            "Cookie": "bbs=" + JSON.parse(Taro.getStorageSync("PAGE_COOKIE"))["taro.com"]["/"]["bbs"]['value']
-          },
-          formData: {
-            "image": file.url
-          }
-        })
-        if (uploadFileRes.statusCode !== 200) {
-          prompt.showToast("fail", "上传图片失败")
+        try {
+          imgUrls.push(await uploadImage(file.url))
+        } catch (error) {
+          prompt.showToast('fail', error instanceof Error ? error.message : '上传图片失败')
           return
         }
-        imgUrls.push(JSON.parse(uploadFileRes.data).data[0])
       }
       prompt.hideToast()
       message += imgUrls.map(url => `<p><img src='${url}' style='max-width: 100%' /></p>`).join('')
