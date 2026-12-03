@@ -53,7 +53,8 @@
 import Taro, { useDidShow, useTabItemTap } from '@tarojs/taro'
 import { computed, ref, watch } from 'vue'
 import { Message, MessageCount, MessageDelete } from '@/api';
-import { computedAsync, until } from '@vueuse/core';
+import type { MessageDatum } from '@/api';
+import { until } from '@vueuse/core';
 import MessageTabPane from './message-tab-pane.vue'
 import { usePromptStore, useConfigStore, useAccountStore } from '@/stores';
 import { useSubscriptionStore } from '@/stores/subscription';
@@ -76,11 +77,8 @@ const pageLoading = computed(() => !canLoad.value || isLoading.value)
 const delDialogShow = ref(false)
 const delMsgId = ref(0)
 const pagination = ref({ page: 1, limit: 20 })
-const message = computedAsync(async () => {
-  if (!canLoad.value) return undefined
-  const res = await Message({ page: pagination.value.page, pageSize: pagination.value.limit, category: tabs.value })
-  return res.data || []
-}, undefined, { evaluating: isLoading })
+const message = ref<{ data: MessageDatum[]; total_count: number }>()
+const requestState = { id: 0 }
 const msgCount = ref({
   at_msg_count: 0,
   letter_msg_count: 0,
@@ -88,21 +86,15 @@ const msgCount = ref({
   sys_msg_count: 0,
   thread_msg_count: 0
 })
-useDidShow(async () => {
-  await until(() => account.loaded).toBe(true)
-  // 如果用户未登录，跳转到登录页
-  if (!account.is_login) {
-    account.gotoLogin()
-    return
-  }
-  await refreshData()
-})
 
-// 已读全部消息后刷新页面
+// 消息列表、未读数和角标统一走这一条加载路径，避免并发请求互相覆盖。
 const refreshData = async () => {
   if (!canLoad.value) return
+  const id = ++requestState.id
+  isLoading.value = true
   try {
     const msgCountRes = await MessageCount()
+    if (id !== requestState.id || !canLoad.value) return
     msgCount.value = msgCountRes.data.data
     const messageCount = msgCount.value.at_msg_count + msgCount.value.letter_msg_count + msgCount.value.post_msg_count + msgCount.value.sys_msg_count + msgCount.value.thread_msg_count
     if (messageCount > 0) {
@@ -116,12 +108,38 @@ const refreshData = async () => {
       })
     }
     const msgRes = await Message({ page: pagination.value.page, pageSize: pagination.value.limit, category: tabs.value })
+    if (id !== requestState.id || !canLoad.value) return
     message.value = msgRes.data
   } catch (error) {
+    if (id !== requestState.id) return
     console.error("refresh message failed", error)
     prompt.showToast("fail", "消息加载失败，请稍后再试")
+  } finally {
+    if (id === requestState.id) isLoading.value = false
   }
 }
+
+watch([tabs, () => pagination.value.page], () => {
+  refreshData()
+})
+
+// 登出时清空当前内容，避免旧账号消息继续显示。
+watch(canLoad, (value) => {
+  if (value) return
+  requestState.id++
+  message.value = undefined
+  isLoading.value = false
+})
+
+useDidShow(async () => {
+  await until(() => account.loaded).toBe(true)
+  // 如果用户未登录，跳转到登录页
+  if (!account.is_login) {
+    account.gotoLogin()
+    return
+  }
+  await refreshData()
+})
 
 // 翻页后跳转到顶部
 watch(isLoading, () => {
