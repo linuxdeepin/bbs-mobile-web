@@ -211,6 +211,7 @@
                     </nut-col>
                 </template>
             </template>
+            <nut-button v-else-if="!postLoading" @click="postRefresh++">回帖加载失败，点击重试</nut-button>
             <template v-else>
                 <view class="skeleton-container" v-for=" in [1, 2, 3, 4, 5, 6, 7]">
                     <nut-skeleton width="70vw" height="20px" title animated avatar avatarSize="40px" row="2">
@@ -255,13 +256,13 @@ import {
     ThreadInfo,
     ThreadPostList,
     ThreadInfoData,
-    PostListResponse,
     ThreadUserList,
     GetUserInfo,
     WinnowThreadPostList,
     GetUserTag,
     UserTags
 } from '@/api';
+import { usePagedList } from '@/utils/pagination';
 import { computedAsync } from "@vueuse/core";
 import Tags from '@/widgets/tags.vue';
 import ThreadOp from "./thread-op.vue"
@@ -354,9 +355,9 @@ if (instance.router) {
 }
 
 useUnload(() => {
+    stopPolling()
     if (!instance.router)
         return
-    clearInterval(interval.value)
     if (Number(instance.router.params['posting'] || 0)) {
         // 携带这个参数说明是从发帖页面跳转过来
         // 返回时需要多返回一步
@@ -449,29 +450,32 @@ const cancelReply = () => {
 }
 
 // 获取回复数据
-const threadPosts = ref<PostListResponse>()
 // 评论刷新时是否滚动到回帖分割线（在删除评论时不需要滚动）
 const scrollToPostDivider = ref(true)
 // 回复中的所有用户id以及标签
 const replyUserTags = ref<{ id: number, tags: UserTags[] }[]>([])
-computedAsync(async () => {
+const threadPosts = usePagedList(async () => {
     // 在回复时，需要手动刷新
     postRefresh.value
     const { data } = await ThreadPostList(threadID.value, {
         page: pagination.value.page,
         pageSize: pagination.value.limit,
     })
-    threadPosts.value = data
-    // 根据回复中的用户id获取用户Tag
-    for (var i = 0; i < threadPosts.value.data.length; i++) {
-        const post = threadPosts.value.data[i]
-        if (replyUserTags.value.some(user => user.id === post.user.id)) {
-            continue
-        }
-        const { data } = await GetUserTag(post.user.id)
-        replyUserTags.value.push({ id: post.user.id, tags: data.filter(tag => tag.lang === 'zh_CN') })
+    return data
+}, postLoading)
+
+const pendingTagUsers = new Set<number>()
+watch(threadPosts, posts => {
+    if (!posts) return
+    for (const post of posts.data) {
+        const id = post.user.id
+        if (pendingTagUsers.has(id) || replyUserTags.value.some(user => user.id === id)) continue
+        pendingTagUsers.add(id)
+        GetUserTag(id).then(({ data }) => {
+            replyUserTags.value.push({ id, tags: data.filter(tag => tag.lang === 'zh_CN') })
+        }).catch(console.warn).finally(() => pendingTagUsers.delete(id))
     }
-}, undefined, { evaluating: postLoading })
+})
 
 const getTagsByPostUserId = ((postUserId) => {
     const tags = replyUserTags.value.find(user => user.id === postUserId)?.tags
@@ -480,13 +484,18 @@ const getTagsByPostUserId = ((postUserId) => {
 
 // 翻页后滚动到回复分割线，如果是发帖后自动翻页则滚动到底部
 const sendPostScroll = ref(false)
-watch(threadPosts, (_, oldVal) => {
-    if (oldVal == undefined) {
+let firstReplyPage = true
+watch(threadPosts, posts => {
+    if (!posts) return
+    if (firstReplyPage) {
+        firstReplyPage = false
         // 如果路由参数中有postId，则滚动到指定位置
-        if (postId.value) {
+        if (postId.value && posts.data.some(post => post.id === postId.value)) {
+            const initialPage = pagination.value.page
             Taro.nextTick(() => {
                 setTimeout(() => {
                     Taro.createSelectorQuery().select(`.post-id-${postId.value}`).boundingClientRect().exec((res) => {
+                        if (!res[0] || hidden.value || pagination.value.page !== initialPage) return
                         Taro.pageScrollTo({
                             scrollTop: res[0].top
                         })
@@ -504,6 +513,7 @@ watch(threadPosts, (_, oldVal) => {
         }
         if (sendPostScroll.value) {
             Taro.createSelectorQuery().select('.thread-page').boundingClientRect().exec((res) => {
+                if (!res[0]) return
                 Taro.pageScrollTo({
                     scrollTop: res[0].height
                 })
@@ -600,26 +610,37 @@ Taro.eventCenter.on("sendPost", sendPost)
 // 如果当前位于评论的最后一页,每三秒刷新一次
 const interval = ref<ReturnType<typeof setTimeout>>()
 const intervalRefreshPost = ref(false)
-watchEffect(() => {
-    if (!threadPosts.value)
-        return
-    if (pagination.value.page === Math.ceil(threadPosts.value.total_count / pagination.value.limit) || threadPosts.value.total_count === 0) {
-        clearInterval(interval.value)
-        const oldTotalCount = threadPosts.value.total_count
-        interval.value = setInterval(async () => {
-            if (hidden.value || threadClosed.value) return
-            const { data } = await ThreadPostList(threadID.value, {
-                page: pagination.value.page,
-                pageSize: pagination.value.limit,
-            })
-            if (oldTotalCount !== data.total_count) {
+let polling = false
+const stopPolling = watchEffect(onCleanup => {
+    const posts = threadPosts.value
+    const id = threadID.value
+    const { page, limit } = pagination.value
+    postRefresh.value
+    if (!posts || postLoading.value || hidden.value || threadClosed.value ||
+        page !== Math.max(1, Math.ceil(posts.total_count / limit))) return
+
+    let cancelled = false
+    const timer = setInterval(async () => {
+        if (polling || cancelled) return
+        polling = true
+        try {
+            const { data } = await ThreadPostList(id, { page, pageSize: limit })
+            if (!cancelled && data.total_count !== posts.total_count) {
                 intervalRefreshPost.value = true
                 threadPosts.value = data
             }
-        }, 3000)
-    } else {
-        clearInterval(interval.value)
-    }
+        } catch (error) {
+            console.warn('refresh replies', error)
+        } finally {
+            polling = false
+        }
+    }, 3000)
+    interval.value = timer
+    onCleanup(() => {
+        cancelled = true
+        clearInterval(timer)
+        interval.value = undefined
+    })
 })
 </script>
 

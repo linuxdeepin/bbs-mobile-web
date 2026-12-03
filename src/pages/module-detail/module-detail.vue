@@ -90,6 +90,7 @@
         </view>
       </view>
     </template>
+    <nut-button v-else-if="!loading" @click="forumInfoRefresh++">版块加载失败，点击重试</nut-button>
     <view v-else>
       <view class="skeleton-container">
         <nut-skeleton width="68vw" height="30px" :title="false" avatar animated avatar-shape="square" avatarSize="70px"
@@ -113,6 +114,7 @@
 import { ref, watch } from "vue"
 import Taro, { useDidShow } from '@tarojs/taro';
 import { ForumById, ForumByIdResponse, ForumIsFavorite, ForumFavorite } from "@/api";
+import { usePagedList } from '@/utils/pagination';
 import { computedAsync } from "@vueuse/core";
 import TopIcon from '@/assets/top.svg';
 import { Comment, Eye, StarN, StarFillN } from "@nutui/icons-vue-taro";
@@ -137,15 +139,14 @@ useDidShow(() => {
   }
 })
 
-const forumInfo = ref<ForumByIdResponse>()
 const forumInfoRefresh = ref(0)
-computedAsync(async () => {
+const forumInfo = usePagedList(async () => {
   forumInfoRefresh.value
   const { data } = await ForumById({ id: forumId.value, order: "last_date", offset: pagination.value.page - 1, languages: "zh_CN" })
   // 过滤掉超级管理员版主
   data.data.user_list = data.data.user_list.filter(user => user.group_type !== 10000)
-  forumInfo.value = data
-}, undefined, { evaluating: loading })
+  return data
+}, loading)
 
 const forumIsFavorite = computedAsync(async () => {
   if (!account.is_login) {
