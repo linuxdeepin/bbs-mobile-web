@@ -56,11 +56,11 @@ test('a cold-start composer redirects once loading finishes without login', asyn
 });
 
 test('message page does not request data before the account check finishes', async () => {
-  let redirects = 0, refreshes = 0;
+  let redirects = 0, refreshes = 0, settingsReads = 0;
   const account = reactive({ loaded: false, is_login: false, gotoLogin() { redirects++; } });
   const hook = find('src/pages/message/message.vue', node => ts.isCallExpression(node) && node.expression.getText() === 'useDidShow');
   const onShow = evaluate(`(${hook.arguments[0].getText()})`, {
-    account, until, refreshData() { refreshes++; },
+    account, until, subscribe: { getSetting() { settingsReads++; } }, refreshData() { refreshes++; },
   });
   const loading = onShow();
   await flush();
@@ -69,10 +69,12 @@ test('message page does not request data before the account check finishes', asy
   account.loaded = true;
   await loading;
   assert.equal(refreshes, 0);
+  assert.equal(settingsReads, 0);
   assert.equal(redirects, 1);
   account.is_login = true;
   await onShow();
   assert.equal(refreshes, 1);
+  assert.equal(settingsReads, 1);
 });
 
 test('message refresh ignores responses for a previous tab or page', async () => {

@@ -1,5 +1,5 @@
 import { defineStore } from "pinia";
-import { ref } from "vue";
+import { ref, watch } from "vue";
 import { useSubscriptionStore } from "./subscription";
 import Taro from "@tarojs/taro";
 import {
@@ -31,6 +31,13 @@ export const useAccountStore = defineStore("account", () => {
   const loginRequest = ref<{ type: "choose" | "password"; username?: string } | null>(null);
   const isH5 = process.env.TARO_ENV === "h5";
   const subscriptionStore = useSubscriptionStore();
+  watch(() => user_info.value.id, id => {
+    subscriptionStore.resetForAccount();
+    if (id) {
+      void subscriptionStore.getSetting();
+      void subscriptionStore.getSeverSubscribe();
+    }
+  }, { flush: 'sync' });
 
   const useCaptcha = (captcha_id: string, type: "popup" | "verify") => {
     // 验证码组件的元素ID
@@ -174,7 +181,6 @@ export const useAccountStore = defineStore("account", () => {
     await LoginByCode(loginCode);
     Taro.setStorageSync("forceLogoutFlag", false);
     await refreshInfo();
-    await subscriptionStore.getSeverSubscribe();
     // 判断是否弹窗提醒用户订阅消息
     const firstSubscribe = Taro.getStorageSync("firstSubscribe");
     if (!firstSubscribe) {

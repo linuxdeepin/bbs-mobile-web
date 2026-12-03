@@ -138,6 +138,7 @@ useDidShow(async () => {
     account.gotoLogin()
     return
   }
+  void subscribe.getSetting()
   await refreshData()
 })
 
