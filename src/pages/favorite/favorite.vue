@@ -1,7 +1,7 @@
 <template>
   <nut-config-provider :theme="config.theme" class="favorite-page">
     <NavH5 title="我的收藏" />
-    <template v-if="!loading">
+    <template v-if="!loading && myFavoriteData">
       <template v-if="myFavoriteData?.total_count">
         <view class="favorite-list">
           <view v-for="favorite in myFavoriteData?.data">
@@ -36,6 +36,7 @@
         <nut-empty description="暂无收藏"></nut-empty>
       </view>
     </template>
+    <nut-button v-else-if="!loading" @click="favoriteRefresh++">收藏列表加载失败，点击重试</nut-button>
     <template v-else>
       <view class="skeleton-container" v-for=" in [1, 2, 3, 4, 5, 6, 7, 8]">
         <nut-skeleton width="90vw" height="20px" :title="false" animated row="3">
@@ -54,8 +55,8 @@
 <script lang="ts" setup>
 import { ref } from 'vue';
 import Taro from '@tarojs/taro';
-import { GetMyFavorite, MyFavoriteResponse, ThreadFavorite } from '@/api';
-import { computedAsync } from '@vueuse/core';
+import { GetMyFavorite, ThreadFavorite } from '@/api';
+import { usePagedList } from '@/utils/pagination';
 import { formatTime } from '@/utils/format';
 import { Del } from "@nutui/icons-vue-taro";
 import { usePromptStore, useConfigStore } from '@/stores';
@@ -65,19 +66,14 @@ const prompt = usePromptStore()
 const config = useConfigStore()
 const delDialogShow = ref(false)
 const delFavoriteId = ref(0)
-const init = ref(true)
 const loading = ref(true)
 const favoriteRefresh = ref(0)
 const pagination = ref({ page: 1, limit: 10 })
-const myFavoriteData = ref<MyFavoriteResponse>()
-computedAsync(async () => {
-  loading.value = true
+const myFavoriteData = usePagedList(async () => {
   favoriteRefresh.value
   const myFavoriteRes = await GetMyFavorite({ offset: pagination.value.page - 1, limit: pagination.value.limit })
-  myFavoriteData.value = myFavoriteRes.data
-  loading.value = false
-  init.value = false
-}, undefined, { evaluating: loading })
+  return myFavoriteRes.data
+}, loading)
 
 const goToThread = (threadId: number) => {
   Taro.navigateTo({
