@@ -2,33 +2,33 @@
   <nut-config-provider :theme="config.theme" class="posting-page">
     <!-- 网易易盾验证码，小程序插件引入 -->
     <ne-captcha :id="postCaptcha.elementID" :captcha-id="postCaptcha.captchaID" width="640rpx"
-      @verify="postCaptcha.verify">
+      @verify="postCaptcha.verify" @close="postCaptcha.close" @error="postCaptcha.error">
     </ne-captcha>
     <nut-cell-group>
       <!-- 选择版块 -->
-      <nut-cell :title="selectedForum?.name || '选择版块'" is-link @click="showForumSelection = true"></nut-cell>
+      <nut-cell :title="selectedForum?.name || '选择版块'" is-link @click="!sending && (showForumSelection = true)"></nut-cell>
       <!-- 主题类型 -->
-      <nut-cell :title="selectedThemeType?.name || '主题类型'" is-link @click="themeTypeCellClicked">
+      <nut-cell :title="selectedThemeType?.name || '主题类型'" is-link @click="!sending && themeTypeCellClicked()">
       </nut-cell>
     </nut-cell-group>
     <nut-cell-group>
       <!-- 主题标题 -->
       <nut-cell>
-        <nut-input v-model="postingTitle" :border="false" :max-length="30" placeholder="请输入帖子标题，2~30字" />
+        <nut-input :disabled="sending" v-model="postingTitle" :border="false" :max-length="30" placeholder="请输入帖子标题，2~30字" />
       </nut-cell>
 
       <!-- 主题内容 -->
-      <nut-textarea v-model="postingContent" placeholder="请输入帖子内容" limit-show :max-length="5000" />
+      <nut-textarea :disabled="sending" v-model="postingContent" placeholder="请输入帖子内容" limit-show :max-length="5000" />
 
       <!-- 选择图片 -->
       <nut-cell>
-        <nut-uploader ref="uploadImageRef" :auto-upload="false" v-model:file-list="imgFileList" :maximize="2097152"
+        <nut-uploader :disabled="sending" ref="uploadImageRef" :auto-upload="false" v-model:file-list="imgFileList" :maximize="2097152"
           :maximum="9" :size-type="['compressed']" :media-type="['image']" @change="fileListChange"></nut-uploader>
       </nut-cell>
 
       <!-- 发布按钮 -->
       <view class="submit-btn">
-        <nut-button type="primary" block @click="submitPosting">发布帖子</nut-button>
+        <nut-button type="primary" block :loading="sending || verifying" :disabled="sending || verifying" @click="submitPosting">发布帖子</nut-button>
       </view>
     </nut-cell-group>
     <!-- 选择版块弹窗 -->
@@ -111,6 +111,7 @@ import Taro, { useLoad } from '@tarojs/taro';
 import { GetForum, GetTheme, ThemeResponse, PostingThread, apiServer } from '@/api'
 import { computedAsync, until } from '@vueuse/core';
 import { usePromptStore, useAccountStore, useConfigStore } from '@/stores';
+import { useSending } from '@/utils/sending';
 import { setMessageCount } from '@/utils/message';
 
 const prompt = usePromptStore()
@@ -146,6 +147,9 @@ const postingTitle = ref('')
 const postingContent = ref('')
 const uploadImageRef = ref<any>(null)
 const imgFileList = ref<FileItem[]>([])
+const { sending, verifying, verifyAndSend, cancelVerification } = useSending(() => prompt.showToast('fail', '发布失败，请稍后再试'))
+watch([postingTitle, postingContent, imgFileList, selectedForum, selectedThemeType, () => account.user_info.id],
+  cancelVerification, { deep: true, flush: 'sync' })
 
 // 新增文件事件
 const fileListChange = (fileList: { fileList: FileItem[] }, _) => {
@@ -178,7 +182,7 @@ const submitPosting = async () => {
   }
 
   // 人机验证
-  postCaptcha.tryVerify(async (captchaId: string) => {
+  await verifyAndSend(postCaptcha.tryVerify, async (captchaId: string) => {
     let message = `<div data-editer_version="v2" data-vditor_version="3.9.4"><p>${postingContent.value}</p>`
     if (imgFileList.value.length) {
       // 使用Taro.uploadFile上传所有图片,并保存返回的url
@@ -219,15 +223,16 @@ const submitPosting = async () => {
         user_id: account.user_info.id,
 
       })
-      if (res.data.code === 4000) {
-        throw ("您已经被禁言")
+      if (res.data.code !== 0) {
+        prompt.showToast('fail', res.data.code === 4000 ? '您已经被禁言' : res.data.msg || '发布失败')
+        return
       }
       prompt.showToast('success', '发布成功')
       const threadId = res.data.data.id
       // 跳转到帖子详情页
-      Taro.navigateTo({
+      await Taro.navigateTo({
         url: `/pages/thread/thread?id=${threadId}&posting=1`
-      })
+      }).catch(() => prompt.showToast("text", "帖子已发布，请在我的主题中查看"))
     }
     catch (e) {
       prompt.showToast("fail", e)
