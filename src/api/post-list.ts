@@ -21,6 +21,7 @@ export async function ThreadPostList(
   }
   return http.get<PostListResponse>("/api/v1/thread/post/list", {
     params,
+    timeout: 15000,
   });
 }
 // 用户删除自己的评论
