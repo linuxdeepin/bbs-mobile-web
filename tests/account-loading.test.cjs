@@ -1,9 +1,9 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const ts = require('typescript');
-const { computed, ref, reactive, nextTick } = require('vue');
-const { computedAsync, until } = require('@vueuse/core');
-const { find, evaluate, loadTS } = require('./helpers.cjs');
+const { ref, reactive, nextTick } = require('vue');
+const { until } = require('@vueuse/core');
+const { bindings, deferred, find, evaluate, loadTS, promptSpy } = require('./helpers.cjs');
 const flush = async () => { await Promise.resolve(); await nextTick(); await Promise.resolve(); await nextTick(); };
 
 test('the initial account lookup is bounded by a timeout', async () => {
@@ -75,27 +75,70 @@ test('message page does not request data before the account check finishes', asy
   assert.equal(refreshes, 1);
 });
 
-test('message loader stays idle until the account check finishes', async () => {
-  const account = reactive({ loaded: false, is_login: false });
-  const canLoad = computed(() => account.loaded && account.is_login);
-  const calls = [];
-  const loader = find('src/pages/message/message.vue', node => ts.isCallExpression(node) && node.expression.getText() === 'computedAsync');
-  const message = computedAsync(
-    evaluate(`(${loader.arguments[0].getText()})`, {
-      canLoad,
-      Message: async params => { calls.push(params); return { data: [] }; },
-      pagination: ref({ page: 1, limit: 20 }),
-      tabs: ref(1),
+test('message refresh ignores responses for a previous tab or page', async () => {
+  const canLoad = ref(true);
+  const isLoading = ref(false);
+  const message = ref();
+  const requestState = { id: 0 };
+  const msgCount = ref({
+    at_msg_count: 0,
+    letter_msg_count: 0,
+    post_msg_count: 0,
+    sys_msg_count: 0,
+    thread_msg_count: 0,
+  });
+  const first = deferred();
+  const second = deferred();
+  let countCalls = 0;
+  const { refreshData } = bindings('src/pages/message/message.vue', ['refreshData'], {
+    canLoad, isLoading, message, requestState, msgCount,
+    pagination: ref({ page: 1, limit: 20 }),
+    tabs: ref(1),
+    MessageCount: () => { countCalls++; return countCalls === 1 ? first.promise : second.promise; },
+    Message: async () => ({ data: { data: [], total_count: countCalls } }),
+    Taro: { setTabBarBadge() {}, removeTabBarBadge() {} },
+    prompt: promptSpy(),
+  });
+  const firstRefresh = refreshData();
+  await flush();
+  const secondRefresh = refreshData();
+  await flush();
+  second.resolve({ data: { data: { ...msgCount.value, thread_msg_count: 1 } } });
+  await secondRefresh;
+  assert.equal(message.value.total_count, 2);
+  first.resolve({ data: { data: { ...msgCount.value, thread_msg_count: 2 } } });
+  await firstRefresh;
+  assert.equal(message.value.total_count, 2);
+});
+
+test('message refresh reports request failures', async () => {
+  const prompt = promptSpy();
+  const { refreshData } = bindings('src/pages/message/message.vue', ['refreshData'], {
+    canLoad: ref(true),
+    isLoading: ref(false),
+    message: ref(),
+    requestState: { id: 0 },
+    msgCount: ref({
+      at_msg_count: 0,
+      letter_msg_count: 0,
+      post_msg_count: 0,
+      sys_msg_count: 0,
+      thread_msg_count: 0,
     }),
-    undefined,
-    { evaluating: ref(true) },
-  );
-  await flush();
-  assert.equal(calls.length, 0);
-  account.loaded = true;
-  account.is_login = true;
-  await flush();
-  await flush();
-  assert.equal(calls.length, 1);
-  assert.deepEqual(message.value, []);
+    pagination: ref({ page: 1, limit: 20 }),
+    tabs: ref(1),
+    MessageCount: async () => { throw new Error('count failed'); },
+    Message: async () => ({ data: { data: [], total_count: 0 } }),
+    Taro: { setTabBarBadge() {}, removeTabBarBadge() {} },
+    prompt,
+  });
+  const originalError = console.error;
+  console.error = () => {};
+  try {
+    await refreshData();
+    assert.equal(prompt.messages.at(-1)[0], 'fail');
+    assert.match(prompt.messages.at(-1)[1], /消息加载失败/);
+  } finally {
+    console.error = originalError;
+  }
 });
