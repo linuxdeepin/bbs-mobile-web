@@ -20,7 +20,7 @@ function accountStore(login = async () => ({ code: 'test' })) {
   const api = { GetAccountInfo: async () => ({ id: 7 }), LoginByCode: async () => {} };
   const { useAccountStore } = loadTS('src/stores/account.ts', {
     '@tarojs/taro': Taro, '@/api': api, '../assets/captcha': () => {},
-    './subscription': { useSubscriptionStore: () => ({ getSeverSubscribe: async () => {} }) },
+    './subscription': { useSubscriptionStore: () => ({ resetForAccount() {}, getSetting: async () => {}, getSeverSubscribe: async () => {} }) },
   }, { TARO_ENV: 'weapp' });
   return { store: useAccountStore(), routes };
 }
