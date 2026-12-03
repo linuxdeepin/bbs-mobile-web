@@ -13,9 +13,8 @@
           </nut-avatar>
         </view>
         <!-- 消息内容气泡 -->
-        <view class="message-content" :class="{ mine_content: letter?.from_id !== receiveUserId }" v-html="letter.note"
-          @click="htmlClick($event)">
-        </view>
+        <MarkdownContent class="message-content" :class="{ mine_content: letter?.from_id !== receiveUserId }"
+          :content="letter.note" />
       </view>
     </view>
     <view v-else>
@@ -82,9 +81,6 @@
 <script lang="ts" setup>
 import { ref, watch, computed } from "vue";
 import Taro, { getCurrentInstance } from "@tarojs/taro";
-import { Element } from '@tarojs/runtime/dist/dom-external/inner-html/parser';
-import { TaroElement } from '@tarojs/runtime';
-import { TaroEvent } from '@tarojs/components';
 import { Letter, apiServer, SendLetter, LetterResponse } from "@/api";
 import { computedAsync } from "@vueuse/core";
 import SmileIcon from '@/assets/smile.svg'
@@ -95,6 +91,7 @@ import { formatTime } from "@/utils/format"
 import unicodeEmoji from '@/pages/thread/unicodeEmoji.json'
 import customEmoji from '@/pages/thread/customEmoji.json'
 import NavH5 from '@/widgets/navigation-h5.vue'
+import MarkdownContent from '@/widgets/markdown-content.vue'
 
 const account = useAccountStore()
 const prompt = usePromptStore()
@@ -112,8 +109,6 @@ computedAsync(async () => {
   if (res.data.data !== null)
     letters.value = res.data.data;
 }, undefined, { evaluating: loading });
-const option = (Taro as any).options
-const imageUrls = [] as string[]
 const message = ref("")
 const showEmojiList = ref(false)
 const tabEmojiValue = ref(0)
@@ -209,66 +204,6 @@ const sendImg = () => {
     }
 
   })
-}
-
-option.html.transformElement = (el: TaroElement, h5el: Element) => {
-  el.setAttribute('data-tag', h5el.tagName)
-  switch (el.nodeName) {
-    case "image":
-      // 图片高度自动缩放
-      el.setAttribute('mode', 'widthFix')
-
-      const src = el.getAttribute("src")
-      if (!src) {
-        break
-      }
-      // 表情图片拼接服务器地址
-      if (src.startsWith("/assets") || src.startsWith("assets")) {
-        el.setAttribute('src', apiServer + "/" + src)
-        el.style.setProperty('width', '40px')
-        el.style.setProperty('height', '40px')
-        break
-      }
-
-      // 小程序图片不会自动显示宽度，在图片加载后设置图片显示真实宽度，超出屏幕的图片有样式中的 max-width 限制
-      el.addEventListener("load", (event: TaroEvent<HTMLImageElement>) => {
-        el.style.setProperty('width', event.detail.width + "px")
-        imageUrls.push(src)
-      }, null)
-
-      // 图片点击预览
-      el.addEventListener("tap", () => {
-        console.log("preview image", imageUrls)
-        Taro.previewImage({
-          current: src,
-          urls: imageUrls
-        })
-      }, null)
-      break
-  }
-  return el
-}
-
-// 渲染内容点击，在小程序中处理超链接
-function htmlClick(event: MouseEvent) {
-  const target = event.target as HTMLElement
-  const dataset = target.dataset
-  console.log("html click", { event, dataset })
-  // 是html超链接被点击
-  if (dataset["tag"] === "a") {
-    const href = target.dataset["href"] || ''
-    // 如果是点击的帖子链接，在小程序跳转，否则就复制链接
-    if (href.includes("deepin.org")) {
-      const result = href.match(/\/post\/(\d+)$/)
-      if (result?.length == 2) {
-        Taro.navigateTo({
-          url: `/pages/thread/thread?id=${result[1]}`,
-        })
-        return
-      }
-    }
-    Taro.setClipboardData({ data: href })
-  }
 }
 
 const clickImage = (name: string) => {

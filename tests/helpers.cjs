@@ -42,7 +42,7 @@ function loadTS(file, mocks = {}, env = {}) {
     cache.set(filename, module);
     const localRequire = createRequire(filename);
     const requireMock = request => {
-      if (Object.hasOwn(mocks, request)) return mocks[request];
+      if (Object.prototype.hasOwnProperty.call(mocks, request)) return mocks[request];
       let resolved;
       if (request.startsWith('@/')) resolved = path.join(root, 'src', request.slice(2));
       else if (request.startsWith('.')) resolved = path.resolve(path.dirname(filename), request);
