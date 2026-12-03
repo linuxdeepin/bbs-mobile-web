@@ -1,6 +1,7 @@
 import MarkdownIt from "markdown-it";
 import { parseDocument, DomUtils } from "htmlparser2";
 import { FilterXSS, getDefaultWhiteList, safeAttrValue } from "xss";
+import { encode as encodeBase64 } from "js-base64";
 import { decodeHtmlEntities } from "./html-entities";
 import customEmoji from "../pages/thread/customEmoji.json";
 
@@ -56,6 +57,26 @@ const sanitizer = new FilterXSS({
 /** Markdown is converted before submission so the existing forum API continues to receive HTML. */
 export function renderMarkdown(source: string): string {
   return sanitizer.process(markdown.render(source));
+}
+
+export function createMessage(source: string, images: string[] = []): string {
+  let draft = source;
+  if (images.length) {
+    // Finish an open top-level code fence so uploaded images remain separate attachments.
+    const tokens = markdown.parse(draft, {});
+    const last = tokens[tokens.length - 1];
+    if (last?.type === "fence" && last.map) {
+      const [start, end] = last.map;
+      const lastLine = draft.split(/\r\n?|\n/)[end - 1] || "";
+      const closing = new RegExp(`^ {0,3}${last.markup[0]}{${last.markup.length},}[\\t ]*$`);
+      if (end - start < 2 || !closing.test(lastLine)) draft += `\n${last.markup}`;
+    }
+    draft = [draft, ...images.map(url => `![图片](<${markdown.normalizeLink(url)}>)`)]
+      .filter(Boolean).join("\n\n");
+  }
+  // The web forum renders v2 messages from Base64 UTF-8 Markdown in data-value.
+  // Keep a sanitized HTML fallback; Base64 contains no HTML attribute delimiters.
+  return `<div class="vditor-reset" data-editer_version="v2" data-value="${encodeBase64(draft)}">${renderMarkdown(draft)}</div>`;
 }
 
 export interface ContentBlock {

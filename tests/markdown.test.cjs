@@ -1,8 +1,49 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { loadTS } = require('./helpers.cjs');
-const { renderMarkdown, prepareContent } = loadTS('src/utils/markdown.ts');
+const { renderMarkdown, prepareContent, createMessage } = loadTS('src/utils/markdown.ts');
+const { insertMarkdown } = loadTS('src/utils/markdown-edit.ts');
 const { parseDocument, DomUtils } = require('htmlparser2');
+
+test('submitted v2 messages include the UTF-8 Markdown source used by the web forum', () => {
+  const source = '## 中文 👋\n\n| 列一 | 列二 |\n| --- | --- |\n| 内容 | 内容 |\n\n```sh\nsudo apt update && sudo apt dist-upgrade\n```';
+  const root = parseDocument(createMessage(source)).children[0];
+  assert.equal(root.attribs['data-editer_version'], 'v2');
+  assert.equal(root.attribs.class, 'vditor-reset');
+  assert.equal(Buffer.from(root.attribs['data-value'], 'base64').toString('utf8'), source);
+  const table = DomUtils.findOne(node => node.name === 'table', root.children);
+  assert.equal(DomUtils.findAll(node => node.name === 'td', table.children).length, 2);
+  // Rendering a received message does not copy large editor metadata into mini-program views.
+  assert.ok(prepareContent(createMessage(source), '').blocks.every(block => !block.html.includes('data-value=')));
+});
+
+test('submitting preserves four-space code blocks and trailing Markdown whitespace', () => {
+  const source = '    echo hello\n\n下一行  \n';
+  const root = parseDocument(createMessage(source)).children[0];
+  assert.equal(Buffer.from(root.attribs['data-value'], 'base64').toString('utf8'), source);
+  assert.ok(DomUtils.findOne(node => node.name === 'pre', root.children));
+});
+
+test('attachments are preserved in both the HTML fallback and the web Markdown source', () => {
+  const attachments = ['/uploads/图片 (1).png?x=1&y=2', 'https://example.com/b.png'];
+  for (const source of ['**正文**', '', '```sh\necho hi', '~~~', '```js\r\ncode\r\n```\r\n', '```js\rcode\r```\r', '````js\nconst value = 1;\n```']) {
+    const root = parseDocument(createMessage(source, attachments)).children[0];
+    const webSource = Buffer.from(root.attribs['data-value'], 'base64').toString('utf8');
+    const webHTML = parseDocument(renderMarkdown(webSource));
+    const fallbackImages = DomUtils.findAll(node => node.name === 'img', root.children).map(node => node.attribs.src);
+    const webImages = DomUtils.findAll(node => node.name === 'img', webHTML.children).map(node => node.attribs.src);
+    assert.equal(webImages.length, 2, source);
+    assert.deepEqual(fallbackImages, webImages);
+    assert.ok(webImages[0].endsWith('.png?x=1&y=2'));
+  }
+});
+
+test('Markdown source encoding works without browser or Node encoding globals', () => {
+  const sandbox = {};
+  require('node:vm').runInNewContext(require('node:fs').readFileSync(require.resolve('js-base64'), 'utf8'), sandbox);
+  const source = '中文 👋 & <script> 字符\n| 一 | 二 |';
+  assert.equal(sandbox.Base64.encode(source), Buffer.from(source, 'utf8').toString('base64'));
+});
 
 test('Markdown preserves headings, lists, quotes, code, strikethrough and line breaks', () => {
   const html = renderMarkdown('# 标题\n\n- **粗体**\n- ~~删除~~\n\n> 引用\n\n```js\nif (a < b) console.log("hi")\n```\n\n第一行\n第二行');
@@ -56,7 +97,7 @@ test('emoji shortcuts render only in text, while relative attachment URLs resolv
   assert.equal((html.match(/class="emoji"/g) || []).length, 1);
   assert.match(html, /src="\/assets\/image\/raccoon\/%5Bagree%5D\.gif"/);
   assert.match(html, /<code>:agree:<\/code>/);
-  const result = prepareContent('**hello**\n\n![image](/uploads/a.png)', 'https://bbs.example.test');
+  const result = prepareContent(createMessage('**hello**', ['/uploads/a.png']), 'https://bbs.example.test');
   assert.deepEqual(Array.from(result.images), ['https://bbs.example.test/uploads/a.png']);
   assert.match(result.blocks[0].html, /<strong>hello<\/strong>/);
 });
@@ -64,7 +105,7 @@ test('emoji shortcuts render only in text, while relative attachment URLs resolv
 test('all forum emoji keep valid image paths after sanitization and submission', () => {
   const names = Object.keys(require('../src/pages/thread/customEmoji.json'));
   const source = names.map(name => `:${name}:`).join(' ');
-  const document = parseDocument(renderMarkdown(source));
+  const document = parseDocument(createMessage(source));
   const images = DomUtils.findAll(node => node.name === 'img', document.children);
   assert.equal(images.length, names.length);
   for (const image of images) assert.match(image.attribs.src, /^\/assets\/image\/raccoon\/.+\.gif$/);
@@ -88,6 +129,16 @@ test('stored emoji with missing or bare relative src recover from their known na
     assert.match(image.attribs.style, /width:24px;height:24px/);
   }
   assert.deepEqual(Array.from(content.images), ['https://bbs.example.test/attachment.png']);
+});
+
+test('editor tools replace selected text and retain selection, including Unicode and cursor bounds', () => {
+  const edit = insertMarkdown('你好 world', 3, 8, '**', '**', '文字');
+  assert.equal(edit.value, '你好 **world**');
+  assert.equal(edit.value.slice(edit.start, edit.end), 'world');
+  assert.equal(insertMarkdown('你好', 99, 99, '\n## ', '', '标题').value, '你好\n## 标题');
+  const table = insertMarkdown('text', 4, 4, '\n\n| A | B |\n| --- | --- |\n');
+  assert.equal(table.start, table.value.length);
+  assert.match(table.value, /\| A \| B \|\n\| --- \| --- \|/);
 });
 
 test('bare relative attachments survive filtering in Markdown and stored HTML', () => {

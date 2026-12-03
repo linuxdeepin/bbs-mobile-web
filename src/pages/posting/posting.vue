@@ -18,7 +18,7 @@
       </nut-cell>
 
       <!-- 主题内容 -->
-      <nut-textarea v-model="postingContent" placeholder="请输入帖子内容" limit-show :max-length="5000" />
+      <MarkdownEditor v-model="postingContent" :max-length="5000" :min-height="180" placeholder="请输入帖子内容，支持 Markdown" />
 
       <!-- 选择图片 -->
       <nut-cell>
@@ -112,6 +112,8 @@ import { GetForum, GetTheme, ThemeResponse, PostingThread, apiServer } from '@/a
 import { computedAsync, until } from '@vueuse/core';
 import { usePromptStore, useAccountStore, useConfigStore } from '@/stores';
 import { setMessageCount } from '@/utils/message';
+import MarkdownEditor from '@/widgets/markdown-editor.vue';
+import { createMessage } from '@/utils/markdown';
 
 const prompt = usePromptStore()
 const account = useAccountStore()
@@ -177,24 +179,31 @@ const submitPosting = async () => {
     return
   }
 
+  const draft = {
+    text: postingContent.value,
+    title: postingTitle.value,
+    files: imgFileList.value.map(file => file.url),
+    forumId: selectedForum.value.id,
+    typeId: selectedThemeType.value.id,
+    userId: account.user_info.id,
+  }
   // 人机验证
   postCaptcha.tryVerify(async (captchaId: string) => {
-    let message = `<div data-editer_version="v2" data-vditor_version="3.9.4"><p>${postingContent.value}</p>`
-    if (imgFileList.value.length) {
+    if (account.user_info.id !== draft.userId) return
+    const imgUrls: string[] = []
+    if (draft.files.length) {
       // 使用Taro.uploadFile上传所有图片,并保存返回的url
-      let imgUrls: string[] = []
       prompt.showToast("loading", "图片上传中...", 10000)
-      for (let i = 0; i < imgFileList.value.length; i++) {
-        const file = imgFileList.value[i]
+      for (const file of draft.files) {
         const uploadFileRes = await Taro.uploadFile({
           url: apiServer + '/api/v1/thread/file',
-          filePath: file.url,
+          filePath: file,
           name: 'image',
           header: {
             "Cookie": "bbs=" + JSON.parse(Taro.getStorageSync("PAGE_COOKIE"))["taro.com"]["/"]["bbs"]['value']
           },
           formData: {
-            "image": file.url
+            "image": file
           }
         })
         if (uploadFileRes.statusCode !== 200) {
@@ -204,19 +213,17 @@ const submitPosting = async () => {
         imgUrls.push(JSON.parse(uploadFileRes.data).data[0])
       }
       prompt.hideToast()
-      message += imgUrls.map(url => `<p><img src='${url}' style='max-width: 100%' /></p>`).join('')
     }
-    // 闭合标签
-    message += '</div>'
 
     try {
+      if (account.user_info.id !== draft.userId) return
       const res = await PostingThread({
         captcha_id: captchaId,
-        forum_id: selectedForum.value?.id,
-        message: message,
-        subject: postingTitle.value,
-        type_id: selectedThemeType.value?.id,
-        user_id: account.user_info.id,
+        forum_id: draft.forumId,
+        message: createMessage(draft.text, imgUrls),
+        subject: draft.title,
+        type_id: draft.typeId,
+        user_id: draft.userId,
 
       })
       if (res.data.code === 4000) {
