@@ -228,9 +228,17 @@ export const useAccountStore = defineStore("account", () => {
     await RegisterCode(captchaID, captchaCode, phone, loginCode);
   };
 
-  refreshInfo().catch(() => {
-    is_login.value = false;
-    user_info.value = { ...EmptyUserInfo };
+  refreshInfo().catch((err) => {
+    // 只有明确的未登录结果才清空状态，网络错误/超时不能当作登出。
+    if (err === "no login" || err?.response?.status === 401) {
+      is_login.value = false;
+      user_info.value = { ...EmptyUserInfo };
+      return;
+    }
+    console.warn(
+      "initial account check failed",
+      err instanceof Error ? err.message : err
+    );
   }).finally(() => {
     loaded.value = true;
   });
