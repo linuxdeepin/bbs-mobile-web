@@ -10,33 +10,33 @@
         </view>
       </template>
       <nut-tab-pane :pane-key="1">
-        <MessageTabPane :is-subscribed="subscribe.isSubscribe" :data="message?.data" :is-loading="isLoading"
+        <MessageTabPane :is-subscribed="subscribe.isSubscribe" :data="message?.data" :is-loading="pageLoading"
           :total-count="message?.total_count" :new-msg-count="msgCount.thread_msg_count" @page-turning="onPageTurning"
           @refresh="refreshData" />
       </nut-tab-pane>
       <nut-tab-pane :pane-key="2">
-        <MessageTabPane :is-subscribed="subscribe.isSubscribe" :data="message?.data" :is-loading="isLoading"
+        <MessageTabPane :is-subscribed="subscribe.isSubscribe" :data="message?.data" :is-loading="pageLoading"
           :total-count="message?.total_count" :new-msg-count="msgCount.post_msg_count" @page-turning="onPageTurning"
           @refresh="refreshData" />
       </nut-tab-pane>
       <nut-tab-pane :pane-key="3">
-        <MessageTabPane :is-subscribed="subscribe.isSubscribe" :data="message?.data" :is-loading="isLoading"
+        <MessageTabPane :is-subscribed="subscribe.isSubscribe" :data="message?.data" :is-loading="pageLoading"
           :total-count="message?.total_count" :new-msg-count="msgCount.sys_msg_count" @page-turning="onPageTurning"
           @refresh="refreshData" />
       </nut-tab-pane>
       <nut-tab-pane :pane-key="5">
-        <MessageTabPane :is-subscribed="subscribe.isSubscribe" :data="message?.data" :is-loading="isLoading"
+        <MessageTabPane :is-subscribed="subscribe.isSubscribe" :data="message?.data" :is-loading="pageLoading"
           :total-count="message?.total_count" :new-msg-count="msgCount.letter_msg_count" @page-turning="onPageTurning"
           @refresh="refreshData" />
       </nut-tab-pane>
       <nut-tab-pane :pane-key="6">
-        <MessageTabPane :is-subscribed="subscribe.isSubscribe" :data="message?.data" :is-loading="isLoading"
+        <MessageTabPane :is-subscribed="subscribe.isSubscribe" :data="message?.data" :is-loading="pageLoading"
           :total-count="message?.total_count" :new-msg-count="msgCount.at_msg_count" @page-turning="onPageTurning"
           @refresh="refreshData" />
       </nut-tab-pane>
     </nut-tabs>
     <view class="pagination">
-      <nut-pagination v-if="!isLoading && message?.total_count > pagination.limit" v-model="pagination.page"
+      <nut-pagination v-if="!pageLoading && message?.total_count > pagination.limit" v-model="pagination.page"
         mode="multi" :total-items="message?.total_count" :items-per-page="pagination.limit" />
     </view>
     <nut-dialog title="提示" content="是否确认删除该条消息" v-model:visible="delDialogShow" @ok="deleteMessage" />
@@ -50,8 +50,8 @@
 </template>
 
 <script lang="ts" setup>
-import Taro, { useDidShow, useLoad, useTabItemTap } from '@tarojs/taro'
-import { ref, watch } from 'vue'
+import Taro, { useDidShow, useTabItemTap } from '@tarojs/taro'
+import { computed, ref, watch } from 'vue'
 import { Message, MessageCount, MessageDelete } from '@/api';
 import { computedAsync, until } from '@vueuse/core';
 import MessageTabPane from './message-tab-pane.vue'
@@ -71,10 +71,13 @@ const tabList = ref([
   { title: '@我的', paneKey: 6, msgCategory: "at_msg_count" }
 ])
 const isLoading = ref(true)
+const canLoad = computed(() => account.loaded && account.is_login)
+const pageLoading = computed(() => !canLoad.value || isLoading.value)
 const delDialogShow = ref(false)
 const delMsgId = ref(0)
 const pagination = ref({ page: 1, limit: 20 })
 const message = computedAsync(async () => {
+  if (!canLoad.value) return undefined
   const res = await Message({ page: pagination.value.page, pageSize: pagination.value.limit, category: tabs.value })
   return res.data || []
 }, undefined, { evaluating: isLoading })
@@ -85,37 +88,39 @@ const msgCount = ref({
   sys_msg_count: 0,
   thread_msg_count: 0
 })
-useLoad(async () => {
+useDidShow(async () => {
   await until(() => account.loaded).toBe(true)
   // 如果用户未登录，跳转到登录页
   if (!account.is_login) {
     account.gotoLogin()
     return
   }
-  refreshData()
-})
-
-useDidShow(() => {
-  refreshData()
+  await refreshData()
 })
 
 // 已读全部消息后刷新页面
 const refreshData = async () => {
-  const msgCountRes = await MessageCount()
-  msgCount.value = msgCountRes.data.data
-  const messageCount = msgCount.value.at_msg_count + msgCount.value.letter_msg_count + msgCount.value.post_msg_count + msgCount.value.sys_msg_count + msgCount.value.thread_msg_count
-  if (messageCount > 0) {
-    Taro.setTabBarBadge({
-      index: 3,
-      text: messageCount.toString()
-    })
-  } else {
-    Taro.removeTabBarBadge({
-      index: 3
-    })
+  if (!canLoad.value) return
+  try {
+    const msgCountRes = await MessageCount()
+    msgCount.value = msgCountRes.data.data
+    const messageCount = msgCount.value.at_msg_count + msgCount.value.letter_msg_count + msgCount.value.post_msg_count + msgCount.value.sys_msg_count + msgCount.value.thread_msg_count
+    if (messageCount > 0) {
+      Taro.setTabBarBadge({
+        index: 3,
+        text: messageCount.toString()
+      })
+    } else {
+      Taro.removeTabBarBadge({
+        index: 3
+      })
+    }
+    const msgRes = await Message({ page: pagination.value.page, pageSize: pagination.value.limit, category: tabs.value })
+    message.value = msgRes.data
+  } catch (error) {
+    console.error("refresh message failed", error)
+    prompt.showToast("fail", "消息加载失败，请稍后再试")
   }
-  const msgRes = await Message({ page: pagination.value.page, pageSize: pagination.value.limit, category: tabs.value })
-  message.value = msgRes.data
 }
 
 // 翻页后跳转到顶部

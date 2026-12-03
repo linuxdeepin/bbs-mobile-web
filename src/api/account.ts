@@ -2,7 +2,8 @@ import { http } from "./http";
 
 // 获取用户信息
 export async function GetAccountInfo() {
-  return http.get<AccountInfo>("/api/v1/login/is_login").then((resp) => {
+  // 首次账户检查会阻塞发帖页和消息页的登录判断，不能无限等待网络请求。
+  return http.get<AccountInfo>("/api/v1/login/is_login", { timeout: 10000 }).then((resp) => {
     if (!resp.data) {
       throw "no login";
     }
