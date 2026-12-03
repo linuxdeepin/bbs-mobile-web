@@ -14,7 +14,7 @@
       <nut-skeleton v-else width="100vw" height="200px" :title="false" animated row="1">
       </nut-skeleton>
       <!-- 帖子列表 -->
-      <view class="thread-list" v-if="!isLoading">
+      <view class="thread-list" v-if="!isLoading && threadIndexResponse">
         <template v-for="item in threadIndexResponse.ThreadIndex">
           <template v-if="item.user.id">
             <nut-cell-group>
@@ -61,6 +61,7 @@
             :items-per-page="pagination.limit" />
         </view>
       </view>
+      <nut-button v-else-if="!isLoading" @click="threadIndexRefresh++">帖子列表加载失败，点击重试</nut-button>
       <!-- 帖子列表的骨架图 -->
       <view v-else>
         <view class="skeleton-container" v-for=" in [1, 2, 3, 4, 5, 6, 7]">
@@ -76,7 +77,7 @@
 
 import TopIcon from '@/assets/top.svg'
 
-import { computedAsync } from "@vueuse/core";
+import { usePagedList } from '@/utils/pagination';
 import { apiServer, IndexThread, ThreadIndexResponse } from '@/api'
 import Taro, { useLoad, useShareTimeline, usePullDownRefresh, useTabItemTap, useDidShow } from '@tarojs/taro'
 import { Comment, Eye } from "@nutui/icons-vue-taro";
@@ -92,13 +93,11 @@ const subscribe = useSubscriptionStore()
 const isLoading = ref(true)
 const pagination = ref({ page: 1, limit: 20 })
 const threadIndexRefresh = ref(0)
-const threadIndexResponse = ref<ThreadIndexResponse>({ ThreadIndex: [], total_count: 0 })
-computedAsync(async () => {
+const threadIndexResponse = usePagedList(async () => {
   threadIndexRefresh.value
   const resp = await IndexThread({ page: pagination.value.page, pageSize: pagination.value.limit });
-  threadIndexResponse.value = resp.data || [];
-  Taro.stopPullDownRefresh()
-}, undefined, { evaluating: isLoading })
+  return resp.data || { ThreadIndex: [], total_count: 0 }
+}, isLoading)
 // 加载消息数量
 useDidShow(async () => {
   if (config.indexNeedRefresh) {
@@ -125,7 +124,8 @@ usePullDownRefresh(async () => {
   threadIndexRefresh.value++
 })
 // 翻页后跳转到顶部
-watch(isLoading, () => {
+watch(isLoading, loading => {
+  if (!loading) Taro.stopPullDownRefresh()
   Taro.pageScrollTo({
     scrollTop: 0,
     duration: 300
