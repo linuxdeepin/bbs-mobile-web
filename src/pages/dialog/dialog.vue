@@ -37,7 +37,7 @@
             <nut-form-item>
               <view class="form-item">
                 <view class="msg-input" :style="{ height: inputHeight + 0.5 + 'rem' }">
-                  <textarea v-model="message" placeholder="说点什么吧..."
+                  <textarea :disabled="sending" v-model="message" placeholder="说点什么吧..."
                     :style="{ marginTop: '0.5rem', height: inputHeight + 'rem' }" maxlength="1000"
                     show-confirm-bar="false" hold-keyboard="true" cursor-spacing="20" @linechange="lineChange" />
                 </view>
@@ -46,7 +46,7 @@
                 <!-- 发送图片按钮 -->
                 <img class="img-btn" :src="Picture" @click="sendImg" />
                 <nut-button @click="sendMessage" type="primary" size="small"
-                  :disabled="message.length == 0">发送</nut-button>
+                  :loading="sending" :disabled="sending || message.length == 0">发送</nut-button>
               </view>
             </nut-form-item>
           </nut-form>
@@ -62,7 +62,7 @@
               </nut-tab-pane>
               <nut-tab-pane title="Emoji" pane-key="1">
                 <view class="emoji-list">
-                  <view class="emoji-item" v-for=" emoji of unicodeEmoji " @click="message += emoji">
+                  <view class="emoji-item" v-for=" emoji of unicodeEmoji " @click="!sending && (message += emoji)">
                     {{ emoji }}
                   </view>
                   <view class="emoji-item" v-for=" _ of Array(10).fill(0) "></view>
@@ -91,6 +91,7 @@ import SmileIcon from '@/assets/smile.svg'
 import KeyboardIcon from '@/assets/keyboard-26.svg'
 import Picture from '@/assets/picture.svg'
 import { useAccountStore, usePromptStore, useConfigStore } from "@/stores";
+import { useSending } from '@/utils/sending'
 import { formatTime } from "@/utils/format"
 import unicodeEmoji from '@/pages/thread/unicodeEmoji.json'
 import customEmoji from '@/pages/thread/customEmoji.json'
@@ -118,7 +119,8 @@ const message = ref("")
 const showEmojiList = ref(false)
 const tabEmojiValue = ref(0)
 
-const sendMessage = async () => {
+const { sending, send } = useSending(() => prompt.showToast('fail', '发送失败，请稍后重试'))
+const sendMessage = () => send(async () => {
   console.log("send message ", message.value)
   let val = message.value
   if (val.includes(":")) {
@@ -146,70 +148,56 @@ const sendMessage = async () => {
         duration: 300
       })
     })
+  } else {
+    prompt.showToast("fail", data.msg || "发送失败")
   }
-}
+})
 
-const sendImg = () => {
+const sendImg = () => send(async () => {
   console.log("send image")
-  Taro.chooseImage({
-    count: 1,
-    sizeType: ['compressed'],
-    sourceType: ['album', 'camera'],
-    success: async (res) => {
-      console.log("choose image", res)
-      const tempFilePaths = res.tempFilePaths
-      // 图片大小不能超过2M
-      if (res.tempFiles[0].size > 2 * 1024 * 1024) {
-        prompt.showToast("fail", "图片大小不能超过2M")
-        return
-      }
-      Taro.uploadFile({
-        url: apiServer + '/api/v1/thread/file',
-        filePath: tempFilePaths[0],
-        name: 'image',
-        header: {
-          "Cookie": "bbs=" + JSON.parse(Taro.getStorageSync("PAGE_COOKIE"))["taro.com"]["/"]["bbs"]['value']
-        },
-        formData: {
-          "image": tempFilePaths[0]
-        },
-        success: async (res) => {
-          console.log("upload image", res)
-          const uploadResData = JSON.parse(res.data)
-          // 获取到上传之后的图片地址
-          const imgUrl = uploadResData.data[0]
-          // 拼接成消息格式
-          const msg = `<p><img src='${imgUrl}' style='max-width: 100%' /></p>`
-          // 发送图片消息
-          const { data } = await SendLetter({ id: receiveUserId.value, msg: msg })
-          if (!data.code) {
-            const content = data.data;
-            content.created_at = new Date().toISOString();
-            content.note = msg
-            content.from_id = account.user_info.id
-            content.send_user_avatar = account.user_info.avatar
-            content.receive_user_avatar = account.user_info.avatar
-            letters.value.push(content)
-            showEmojiList.value = false
-            setTimeout(() => {
-              Taro.createSelectorQuery().select('.dialog-page').boundingClientRect().exec((res) => {
-                Taro.pageScrollTo({
-                  scrollTop: res[0].height,
-                  duration: 300
-                })
-              })
-            }, 1000)
-          }
-        },
-        fail: err => {
-          console.log("upload image fail", err)
-          prompt.showToast("fail", "上传图片失败")
-        }
-      })
-    }
-
+  let res: Awaited<ReturnType<typeof Taro.chooseImage>>
+  try {
+    res = await Taro.chooseImage({ count: 1, sizeType: ['compressed'], sourceType: ['album', 'camera'] })
+  } catch (error) {
+    if (!String(error?.errMsg || '').includes('cancel')) throw error
+    return
+  }
+  if (res.tempFiles[0].size > 2 * 1024 * 1024) {
+    prompt.showToast("fail", "图片大小不能超过2M")
+    return
+  }
+  const file = res.tempFilePaths[0]
+  const upload = await Taro.uploadFile({
+    url: apiServer + '/api/v1/thread/file',
+    filePath: file,
+    name: 'image',
+    header: {
+      "Cookie": "bbs=" + JSON.parse(Taro.getStorageSync("PAGE_COOKIE"))["taro.com"]["/"]["bbs"]['value']
+    },
+    formData: { "image": file }
   })
-}
+  if (upload.statusCode !== 200) throw new Error('上传图片失败')
+  const imgUrl = JSON.parse(upload.data).data[0]
+  const msg = `<p><img src='${imgUrl}' style='max-width: 100%' /></p>`
+  const { data } = await SendLetter({ id: receiveUserId.value, msg: msg })
+  if (data.code) {
+    prompt.showToast('fail', data.msg || '发送失败')
+    return
+  }
+  const content = data.data;
+  content.created_at = new Date().toISOString();
+  content.note = msg
+  content.from_id = account.user_info.id
+  content.send_user_avatar = account.user_info.avatar
+  content.receive_user_avatar = account.user_info.avatar
+  letters.value.push(content)
+  showEmojiList.value = false
+  setTimeout(() => {
+    Taro.createSelectorQuery().select('.dialog-page').boundingClientRect().exec((res) => {
+      if (res[0]) Taro.pageScrollTo({ scrollTop: res[0].height, duration: 300 })
+    })
+  }, 1000)
+})
 
 option.html.transformElement = (el: TaroElement, h5el: Element) => {
   el.setAttribute('data-tag', h5el.tagName)
@@ -272,7 +260,7 @@ function htmlClick(event: MouseEvent) {
 }
 
 const clickImage = (name: string) => {
-  message.value += ` :${name}: `
+  if (!sending.value) message.value += ` :${name}: `
 }
 
 const lineCount = ref(1)
