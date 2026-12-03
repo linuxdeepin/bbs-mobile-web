@@ -110,8 +110,12 @@ const registerCode = async (captchaCode: string) => {
 const register = async (captchaCode: string) => {
     try {
         prompt.showToast('loading', "注册中", 0)
-        await account.register(captcha.captchaID, captchaCode, phone.value, phoneCode.value)
-        prompt.showToast("success", "已绑定微信，下次可使用微信登陆", 3000)
+        const result = await account.register(captcha.captchaID, captchaCode, phone.value, phoneCode.value)
+        if (result.loggedIn) {
+            prompt.showToast("success", "已绑定微信，下次可使用微信登陆", 3000)
+        } else {
+            prompt.showToast("success", "注册成功，请重新登录", 3000)
+        }
         setTimeout(() => Taro.navigateBack(), 3000)
     } catch (err) {
         // 如果返回http code是403，提示手机号已存在
