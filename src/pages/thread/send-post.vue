@@ -4,7 +4,7 @@
             <nut-form>
                 <!-- 网易易盾验证码，小程序插件引入 -->
                 <ne-captcha :id="postCaptcha.elementID" :captcha-id="postCaptcha.captchaID" width="640rpx"
-                    @verify="postCaptcha.verify">
+                    @verify="postCaptcha.verify" @close="postCaptcha.close" @error="postCaptcha.error">
                 </ne-captcha>
                 <nut-form-item>
                     <view class="reply-info" v-if="replyInfo.isReply">
@@ -18,7 +18,7 @@
                             <view class="image-item" v-for="(img, index) in chooseImgList" :key="index">
                                 <img :src="img" alt="" />
                                 <view class="del-btn">
-                                    <img :src="DeleteIcon" alt="" @click="chooseImgList.splice(index, 1)" />
+                                    <img :src="DeleteIcon" alt="" @click="!sending && chooseImgList.splice(index, 1)" />
                                 </view>
                             </view>
                         </view>
@@ -27,7 +27,7 @@
                         <view class="msg-input" :style="{ height: inputHeight + 0.5 + 'rem' }">
                             <textarea :value="msg" :style="{ marginTop: '0.5rem', height: inputHeight + 'rem' }"
                                 placeholder="说点什么吧..." maxlength="1000" :show-confirm-bar="false" :hold-keyboard="true"
-                                :cursorSpacing="20" :disabled="!account.is_login" @linechange="lineChange"
+                                :cursorSpacing="20" :disabled="sending || !account.is_login" @linechange="lineChange"
                                 @input="msg = ($event as any).detail.value" :focus="replyInfo.isReply"
                                 @blur="showEmojiList = false" />
                         </view>
@@ -35,8 +35,8 @@
                             @click="showEmojiList = !showEmojiList" />
                         <img class="picture-btn" :src="Picture" @click="chooseImage" />
                         <nut-button class="send-btn" type="primary" size="normal"
-                            :disabled="!msg.length && !chooseImgList.length"
-                            @click="postCaptcha.tryVerify(submitPost)">发送</nut-button>
+                            :loading="sending || verifying" :disabled="sending || verifying || (!msg.length && !chooseImgList.length)"
+                            @click="requestPost">发送</nut-button>
                         <!-- 未登陆时，点击回复提示前往登陆 -->
                         <view class="click-mask" v-if="!account.is_login" @click="emit('login')"></view>
                     </view>
@@ -54,7 +54,7 @@
                     </nut-tab-pane>
                     <nut-tab-pane title="Emoji" pane-key="1">
                         <view class="emoji-list">
-                            <view class="emoji-item" v-for=" emoji of unicodeEmoji " @click="msg += emoji">
+                            <view class="emoji-item" v-for=" emoji of unicodeEmoji " @click="!sending && (msg += emoji)">
                                 {{ emoji }}
                             </view>
                             <view class="emoji-item" v-for=" _ of Array(10).fill(0) "></view>
@@ -74,7 +74,8 @@
 
 <script lang="ts" setup>
 
-import { ref, computed } from 'vue';
+import { ref, computed, watch } from 'vue';
+import { useSending } from '@/utils/sending';
 import Taro from '@tarojs/taro';
 import SmileIcon from '@/assets/smile.svg'
 import KeyboardIcon from '@/assets/keyboard-26.svg'
@@ -91,7 +92,8 @@ const account = useAccountStore()
 
 const emit = defineEmits<{
     login: [],
-    cancelReply: []
+    cancelReply: [],
+    sent: [replyId: number]
 }>()
 const props = defineProps<{
     info: { id: number, forum_id: number, user_id: number },
@@ -131,9 +133,12 @@ const inputHeight = computed(() => {
 })
 // 发帖验证码
 const postCaptcha = account.useSmartCaptcha()
+const { sending, verifying, verifyAndSend, cancelVerification } = useSending(() => prompt.showToast('fail', '发送失败，请稍后再试'))
+watch([msg, chooseImgList, () => props.replyInfo, () => account.user_info.id], cancelVerification, { deep: true, flush: 'sync' })
+const requestPost = () => verifyAndSend(postCaptcha.tryVerify, submitPost)
 // 点击图片表情
 const clickImage = (imgName: string) => {
-    msg.value += ` :${imgName}: `
+    if (!sending.value) msg.value += ` :${imgName}: `
 }
 // 人机校验后发布回复
 const submitPost = async (captchaCode: string) => {
@@ -141,6 +146,7 @@ const submitPost = async (captchaCode: string) => {
         account.gotoLogin()
         return
     }
+    const reply = props.replyInfo
     // 发布评论
     try {
         let val = msg.value
@@ -183,7 +189,7 @@ const submitPost = async (captchaCode: string) => {
             message += imgUrls.map(url => `<p><img src='${url}' style='max-width: 100%' /></p>`).join('')
         }
         message += "</div>"
-        if (!props.replyInfo.isReply) {
+        if (!reply.isReply) {
             await CreateThreadPost({
                 message,
                 validate: captchaCode,
@@ -199,8 +205,8 @@ const submitPost = async (captchaCode: string) => {
                 captcha_id: postCaptcha.captchaID,
                 thread_id: props.info.id,
                 forum_id: props.info.forum_id,
-                quote_user_id: props.replyInfo.replyUserId,
-                quote_post_id: props.replyInfo.replyId,
+                quote_user_id: reply.replyUserId,
+                quote_post_id: reply.replyId,
             })
         }
 
@@ -210,7 +216,7 @@ const submitPost = async (captchaCode: string) => {
         // 清空图片列表
         chooseImgList.value = []
         showEmojiList.value = false
-        Taro.eventCenter.trigger('sendPost')
+        emit('sent', reply.isReply ? reply.replyId : 0)
     } catch (err) {
         console.log("create post", err)
         prompt.showToast('fail', "发送失败，请稍后再试")
@@ -219,6 +225,7 @@ const submitPost = async (captchaCode: string) => {
 
 // 选择图片
 const chooseImage = async () => {
+    if (sending.value) return
     // 最多添加5张
     if (chooseImgList.value.length >= 5) {
         prompt.showToast("warn", "最多添加5张图片")
@@ -235,11 +242,13 @@ const chooseImage = async () => {
         prompt.showToast("fail", "图片大小不能超过2M")
         return
     }
+    if (sending.value) return
     // 添加图片到列表
     chooseImgList.value = chooseImgList.value.concat(chooseImgRes.tempFilePaths)
 }
 
 const cancelReply = () => {
+    if (sending.value) return
     emit("cancelReply")
     chooseImgList.value = []
 }
