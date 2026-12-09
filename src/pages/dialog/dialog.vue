@@ -81,6 +81,7 @@
 
 <script lang="ts" setup>
 import { ref, watch, computed } from "vue";
+import { uploadImage, MAX_IMAGE_SIZE } from '@/utils/upload';
 import Taro, { getCurrentInstance } from "@tarojs/taro";
 import { Element } from '@tarojs/runtime/dist/dom-external/inner-html/parser';
 import { TaroElement } from '@tarojs/runtime';
@@ -159,25 +160,12 @@ const sendImg = () => {
       console.log("choose image", res)
       const tempFilePaths = res.tempFilePaths
       // 图片大小不能超过2M
-      if (res.tempFiles[0].size > 2 * 1024 * 1024) {
+      if (res.tempFiles.some(file => file.size > MAX_IMAGE_SIZE)) {
         prompt.showToast("fail", "图片大小不能超过2M")
         return
       }
-      Taro.uploadFile({
-        url: apiServer + '/api/v1/thread/file',
-        filePath: tempFilePaths[0],
-        name: 'image',
-        header: {
-          "Cookie": "bbs=" + JSON.parse(Taro.getStorageSync("PAGE_COOKIE"))["taro.com"]["/"]["bbs"]['value']
-        },
-        formData: {
-          "image": tempFilePaths[0]
-        },
-        success: async (res) => {
-          console.log("upload image", res)
-          const uploadResData = JSON.parse(res.data)
-          // 获取到上传之后的图片地址
-          const imgUrl = uploadResData.data[0]
+      try {
+        const imgUrl = await uploadImage(tempFilePaths[0])
           // 拼接成消息格式
           const msg = `<p><img src='${imgUrl}' style='max-width: 100%' /></p>`
           // 发送图片消息
@@ -200,12 +188,9 @@ const sendImg = () => {
               })
             }, 1000)
           }
-        },
-        fail: err => {
-          console.log("upload image fail", err)
-          prompt.showToast("fail", "上传图片失败")
-        }
-      })
+      } catch (error) {
+        prompt.showToast('fail', error instanceof Error ? error.message : '上传图片失败')
+      }
     }
 
   })
